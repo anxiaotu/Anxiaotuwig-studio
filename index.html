@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>假髮工作室委託系統</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px/1.5 system-ui,sans-serif;max-width:720px;margin:auto;padding:16px}
+input,select,textarea,button{font:inherit;padding:9px;width:100%;box-sizing:border-box;margin:3px 0 10px}
+button{background:#7b3fa0;color:#fff;border:0;border-radius:8px;cursor:pointer}
+details,.box{border:1px solid #8886;border-radius:10px;padding:12px;margin:10px 0}
+summary{cursor:pointer}progress{width:100%;accent-color:#7b3fa0}
+img{width:90px;height:90px;object-fit:cover;margin:4px;border-radius:6px}
+</style></head><body>
+<h1>假髮工作室</h1><main id="app">載入中…</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// 換成你 Supabase 專案的 Project URL 和 anon key（不可填 service_role key）
+const URL_='https://osaykpavpxrfqbqnhhgr.supabase.co', KEY='sb_publishable_UYvnukyAd8PZP8RIM7JJCQ_cFS4zwKM';
+const S=['已取消','已提交委託','等待工作室確認','報價確認','等待付款','已排單','製作中','等待確認','修改調整中','製作完成','已交件','已結案'];
+const FIELDS=['委託人名稱*','聯絡方式*','LINE ID','電子郵件','作品名稱*','角色名稱*','假髮顏色','假髮長度','假髮款式','造型需求說明+','委託項目*','假髮來源（代購／自備）','是否加急','預計使用日期','預算範圍','特殊需求+','備註+'];
+const app=document.getElementById('app');
+let sb,me,admin;
+const el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
+const must=async q=>{const{data,error}=await q;if(error){alert('失敗：'+error.message);throw error}return data};
+const field=(label,input)=>el('label',{},label,input);
+const money=n=>'NT$'+(n||0).toLocaleString();
+
+function login(){
+  const m=el('input',{type:'email',required:true}),p=el('input',{type:'password',required:true,minLength:8});
+  const go=async up=>{if(!m.reportValidity()||!p.reportValidity())return;
+    const c={email:m.value,password:p.value};
+    await must(up?sb.auth.signUp(c):sb.auth.signInWithPassword(c));
+    if(up)alert('已註冊，請到信箱收確認信後登入');else start()};
+  app.replaceChildren(field('電子郵件',m),field('密碼（至少 8 碼）',p),el('button',{onclick:()=>go(false)},'登入'),el('button',{onclick:()=>go(true)},'註冊'));
+}
+
+function newForm(){
+  const inputs=FIELDS.map(f=>el(f.endsWith('+')?'textarea':'input',{required:f.endsWith('*'),type:f==='預計使用日期'?'date':'text'}));
+  const files=el('input',{type:'file',accept:'image/*',multiple:true}),btn=el('button',{},'送出委託');
+  const form=el('form',{},...FIELDS.map((f,i)=>field(f.replace(/[*+]/,''),inputs[i])),field('角色圖／參考圖（可多張）',files),btn);
+  form.onsubmit=async e=>{e.preventDefault();btn.disabled=true;
+    try{
+      const details=Object.fromEntries(FIELDS.map((f,i)=>[f.replace(/[*+]/,''),inputs[i].value]));
+      const o=await must(sb.from('orders').insert({details}).select().single());
+      let failed=0;
+      for(const[i,file]of[...files.files].entries()){
+        const path=`${me.id}/${o.id}/${i}-${Date.now()}`;
+        const{error}=await sb.storage.from('refs').upload(path,file);
+        if(error||(await sb.from('order_images').insert({order_id:o.id,path})).error)failed++;
+      }
+      alert('訂單編號 '+o.order_no+(failed?`，有 ${failed} 張圖片上傳失敗，請私訊工作室補傳`:' 已送出'));start();
+    }finally{btn.disabled=false}
+  };
+  return el('details',{},el('summary',{},'＋ 新增委託'),form);
+}
+
+function card(o,stylists){
+  const paid=o.payments.reduce((a,x)=>a+x.amount,0),price=o.final_price??o.quote;
+  const body=el('div',{},el('progress',{max:11,value:o.status}),
+    el('p',{},`更新於 ${new Date(o.updated_at).toLocaleString('zh-TW')}`),
+    el('p',{},`委託日 ${new Date(o.created_at).toLocaleDateString('zh-TW')}｜毛娘 ${o.stylist_name||'未指定'}｜完成日 ${o.due_date||'未定'}`),
+    el('p',{},`報價 ${price==null?'待報價':money(price)}｜已付 ${money(paid)}｜未付 ${money(Math.max(0,(price||0)-paid))}`),
+    ...Object.entries(o.details).filter(x=>x[1]).map(([k,v])=>el('div',{},k+'：'+v)));
+  if(o.public_msg)body.append(el('p',{},'工作室留言：'+o.public_msg));
+  const pics=el('div');body.append(pics);
+  const d=el('details',{},el('summary',{},`${o.order_no}｜${o.details['作品名稱']} ${o.details['角色名稱']}｜${S[o.status]}`),body);
+  d.ontoggle=async()=>{if(!d.open||pics.childNodes.length)return;
+    for(const i of o.order_images){const{data}=await sb.storage.from('refs').createSignedUrl(i.path,3600);if(data)pics.append(el('a',{href:data.signedUrl,target:'_blank'},el('img',{src:data.signedUrl,alt:'參考圖'})))}};
+  if(admin)body.append(editor(o,stylists));
+  return d;
+}
+
+function editor(o,stylists){
+  const inp=(type,value)=>el('input',{type,value:value??''});
+  const st=el('select',{},...S.map((s,i)=>el('option',{value:i},s)));st.value=o.status;
+  const who=el('select',{},el('option',{value:''},'未指定'),...stylists.map(s=>el('option',{value:s.id},s.name)));who.value=o.stylist_id??'';
+  const q=inp('number',o.quote),fin=inp('number',o.final_price),a=inp('date',o.start_date),b=inp('date',o.due_date),msg=inp('text',o.public_msg),
+    note=inp('text',o.order_admin?.note),pay=inp('number'),how=inp('text');
+  const save=el('button',{onclick:async()=>{save.disabled=true;
+    const num=x=>x.value===''?null:+x.value,s=stylists.find(s=>s.id==who.value);
+    await must(sb.from('orders').update({status:+st.value,quote:num(q),final_price:num(fin),stylist_id:s?.id??null,stylist_name:s?.name??null,start_date:a.value||null,due_date:b.value||null,public_msg:msg.value}).eq('id',o.id));
+    await must(sb.from('order_admin').upsert({order_id:o.id,note:note.value}));
+    if(+pay.value)await must(sb.from('payments').insert({order_id:o.id,amount:+pay.value,method:how.value}));
+    start()}},'儲存修改');
+  return el('div',{className:'box'},field('進度',st),field('毛娘',who),field('原始報價',q),field('成交金額',fin),field('開始日',a),field('完成日',b),field('給委託人的留言',msg),field('內部備註',note),field('新增收款金額（訂金／尾款）',pay),field('付款方式',how),save);
+}
+
+async function start(){
+  me=(await sb.auth.getUser()).data.user;
+  if(!me)return login();
+  admin=(await must(sb.from('users').select('role').eq('id',me.id).single())).role==='admin';
+  const orders=await must(sb.from('orders').select(`*,payments(amount,paid_on),order_images(path)${admin?',order_admin(note)':''}`).order('created_at',{ascending:false}));
+  const stylists=admin?await must(sb.from('wig_stylists').select('*')):[];
+  const notes=await must(sb.from('notifications').select('*').order('at',{ascending:false}).limit(5));
+  const list=el('div'),search=el('input',{placeholder:'搜尋編號、委託人、角色'}),filter=el('select',{},el('option',{value:''},'全部進度'),...S.map((s,i)=>el('option',{value:i},s)));
+  const draw=()=>list.replaceChildren(...orders.filter(o=>(filter.value===''||o.status==filter.value)&&(o.order_no+Object.values(o.details).join()).includes(search.value)).map(o=>card(o,stylists)));
+  search.oninput=filter.onchange=draw;
+  const month=new Date().toLocaleDateString('sv').slice(0,7);
+  const income=orders.flatMap(o=>o.payments).filter(p=>p.paid_on.startsWith(month)).reduce((a,p)=>a+p.amount,0);
+  const owe=orders.filter(o=>o.status).reduce((a,o)=>a+Math.max(0,(o.final_price??o.quote??0)-o.payments.reduce((s,p)=>s+p.amount,0)),0);
+  const count=(...n)=>orders.filter(o=>n.includes(o.status)).length;
+  const top=el('div',{className:'box'},`待確認 ${count(1,2,3)}｜製作中 ${count(6,7,8)}｜完成 ${count(9,10,11)}`,...(admin?[el('div',{},`本月收款 ${money(income)}｜未收款 ${money(owe)}`)]:[]));
+  const extra=[];
+  if(admin){const n=el('input',{placeholder:'新毛娘暱稱'});extra.push(n,el('button',{onclick:async()=>{if(!n.value.trim())return;await must(sb.from('wig_stylists').insert({name:n.value.trim()}));start()}},'新增毛娘'))}
+  else extra.push(newForm());
+  app.replaceChildren(el('button',{onclick:async()=>{await sb.auth.signOut();login()}},'登出'),el('button',{onclick:start},'重新整理'),top,
+    ...notes.map(n=>el('div',{},'🔔 '+n.message)),...extra,search,filter,list);
+  draw();
+}
+if(!URL_)app.textContent='尚未設定：請在 index.html 填入 Supabase 的網址和 anon key。';
+else{sb=supabase.createClient(URL_,KEY);start()}
+</script></body></html>
